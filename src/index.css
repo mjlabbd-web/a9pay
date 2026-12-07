@@ -1,0 +1,52 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', 'Noto Sans Bengali', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: #F4F6FA;
+    color: #111827;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.balance-card-bg {
+  background: linear-gradient(135deg, #1E5AF2 0%, #1B4FD8 55%, #1644C2 100%);
+  position: relative;
+  overflow: hidden;
+}
+
+.balance-card-bg::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: repeating-linear-gradient(
+    -35deg,
+    rgba(255, 255, 255, 0.04) 0px,
+    rgba(255, 255, 255, 0.04) 14px,
+    transparent 14px,
+    transparent 28px
+  );
+  pointer-events: none;
+}
+
+.lucky-card-bg {
+  background: linear-gradient(135deg, #2B251F 0%, #1C1B1A 55%, #111216 100%);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

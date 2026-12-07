@@ -1,0 +1,6 @@
+{
+  "name": "A8PAY Workbench",
+  "description": "A8PAY Workbench — Wallet account management, earn rewards, transactions, and database management system.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

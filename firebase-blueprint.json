@@ -1,0 +1,462 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Core user workbench profile, balances, and role metadata.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "initials": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4
+        },
+        "numericId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 20,
+          "pattern": "^[0-9]+$"
+        },
+        "phoneMasked": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24
+        },
+        "balance": {
+          "type": "number"
+        },
+        "todayBuy": {
+          "type": "number"
+        },
+        "todaySell": {
+          "type": "number"
+        },
+        "rewardPoints": {
+          "type": "number"
+        },
+        "todayEarnings": {
+          "type": "number"
+        },
+        "totalEarnings": {
+          "type": "number"
+        },
+        "luckyChances": {
+          "type": "number"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "initials",
+        "numericId",
+        "phoneMasked",
+        "balance",
+        "todayBuy",
+        "todaySell",
+        "rewardPoints",
+        "todayEarnings",
+        "totalEarnings",
+        "luckyChances",
+        "role",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Isolated PII record containing user email and contact number.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "phone", "createdAt", "updatedAt"]
+    },
+    "WalletAccount": {
+      "title": "WalletAccount",
+      "description": "User linked mobile wallet account (Nagad, bKash, Uddokta, bKash Agent, UPay, Rocket).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["Nagad", "bKash", "Uddokta", "bKash Agent", "UPay", "Rocket"]
+        },
+        "accountName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "accountNumber": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 30
+        },
+        "supportsBuy": {
+          "type": "boolean"
+        },
+        "supportsSell": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "provider",
+        "accountName",
+        "accountNumber",
+        "supportsBuy",
+        "supportsSell",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OrderRecord": {
+      "title": "OrderRecord",
+      "description": "Marketplace Earn/Buy, Sell, and Recharge order records.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "claimedBy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "orderType": {
+          "type": "string",
+          "enum": ["buy", "sell", "recharge"]
+        },
+        "provider": {
+          "type": "string",
+          "enum": ["Nagad", "bKash", "Uddokta", "bKash Agent", "UPay", "Rocket"]
+        },
+        "amount": {
+          "type": "number"
+        },
+        "amountRange": {
+          "type": "string",
+          "enum": ["100-200", "200-1k", "1k-4k", "4k-10k", "10k-20k", "20k-50k"]
+        },
+        "rewardAmount": {
+          "type": "number"
+        },
+        "rewardPoints": {
+          "type": "number"
+        },
+        "isPremium": {
+          "type": "boolean"
+        },
+        "walletNumber": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 30
+        },
+        "status": {
+          "type": "string",
+          "enum": ["available", "active", "completed", "cancelled"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "claimedBy",
+        "orderType",
+        "provider",
+        "amount",
+        "amountRange",
+        "rewardAmount",
+        "rewardPoints",
+        "isPremium",
+        "walletNumber",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TransactionRecord": {
+      "title": "TransactionRecord",
+      "description": "Immutable ledger entry for buy, sell, reward, recharge, usdt, and bonus activity.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "txType": {
+          "type": "string",
+          "enum": ["buy", "sell", "reward", "recharge", "usdt", "bonus", "deposit"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "provider": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "amount": {
+          "type": "number"
+        },
+        "points": {
+          "type": "number"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["completed", "pending", "failed"]
+        },
+        "referenceId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "txType",
+        "title",
+        "provider",
+        "amount",
+        "points",
+        "status",
+        "referenceId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RewardClaim": {
+      "title": "RewardClaim",
+      "description": "Record of claimed milestone, group stage, starter task, or lucky card rewards.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["lucky_card", "milestone", "group_stage", "starter_task", "nagad_bonus", "earn_plan", "gift_code"]
+        },
+        "tierKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "rewardAmount": {
+          "type": "number"
+        },
+        "rewardPoints": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "category",
+        "tierKey",
+        "title",
+        "rewardAmount",
+        "rewardPoints",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "NotificationItem": {
+      "title": "NotificationItem",
+      "description": "User-scoped system and reward notifications.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "isRead": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "title", "body", "isRead", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User workbench profile and numeric balance counters."
+    },
+    "/users/{userId}/private/info": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII document storing email and phone number."
+    },
+    "/wallets/{walletId}": {
+      "schema": { "$ref": "#/entities/WalletAccount" },
+      "description": "Linked mobile wallet accounts owned by users."
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/OrderRecord" },
+      "description": "Earn/Buy, Sell, and Recharge order records."
+    },
+    "/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/TransactionRecord" },
+      "description": "Transaction and earnings ledger records."
+    },
+    "/rewardClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/RewardClaim" },
+      "description": "Reward claim records for Lucky Card, Milestones, and Tasks."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/NotificationItem" },
+      "description": "User notifications."
+    }
+  }
+}
