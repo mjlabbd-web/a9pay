@@ -1,5 +1,4 @@
 import { useEffect, useState, useCallback } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   Home,
   Gift,
@@ -15,7 +14,6 @@ import {
   ArrowDownToLine,
   MessageCircle,
 } from 'lucide-react';
-import { auth } from './firebase';
 import {
   activateEarnPlan,
   addWalletAccount,
@@ -24,7 +22,6 @@ import {
   claimRewardTier,
   completeOrder,
   deleteWalletAccount,
-  ensureUserProfile,
   markNotificationRead,
   redeemGiftCode,
   spinLuckyCard,
@@ -37,6 +34,7 @@ import {
   subscribeUserWallets,
   toggleWalletStatus,
   updateUserProfileName,
+  type AuthSessionUser,
 } from './services/a8payService';
 import type {
   AppTab,
@@ -68,8 +66,7 @@ import {
 } from './components/ActionModals';
 
 function AppShell() {
-  const [authReady, setAuthReady] = useState(false);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [sessionUser, setSessionUser] = useState<AuthSessionUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
 
   const [wallets, setWallets] = useState<WalletAccount[]>([]);
@@ -96,26 +93,14 @@ function AppShell() {
   const [showSettings, setShowSettings] = useState(false);
   const [infoModal, setInfoModal] = useState<'download' | 'support' | null>(null);
 
-  useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      if (user) {
-        await ensureUserProfile(user);
-      } else {
-        setProfile(null);
-      }
-      setAuthReady(true);
-    });
-    return unsub;
-  }, []);
-
-  const uid = firebaseUser?.uid;
-  const isAdmin =
-    Boolean(firebaseUser?.emailVerified) &&
-    (firebaseUser?.email === 'mjlabbd@gmail.com' || profile?.role === 'admin');
+  const uid = sessionUser?.uid;
+  const isAdmin = profile?.role === 'admin';
 
   useEffect(() => {
-    if (!authReady || !uid) return;
+    if (!uid) {
+      setProfile(null);
+      return;
+    }
     const unsubs = [
       subscribeUserProfile(uid, setProfile),
       subscribeUserWallets(uid, setWallets),
@@ -127,22 +112,28 @@ function AppShell() {
     return () => {
       unsubs.forEach((fn) => fn());
     };
-  }, [authReady, uid]);
+  }, [uid]);
 
   const clearPreselectProvider = useCallback(() => {
     setWalletPreselectProvider(null);
   }, []);
 
-  if (!authReady) {
-    return (
-      <div className="min-h-screen bg-[#F4F6FA] flex items-center justify-center">
-        <div className="w-10 h-10 rounded-full border-3 border-[#2563EB] border-t-transparent animate-spin" />
-      </div>
-    );
-  }
+  const handleSignOut = useCallback(async () => {
+    setSessionUser(null);
+    setProfile(null);
+    setShowSettings(false);
+    setActiveTab('home');
+  }, []);
 
-  if (!firebaseUser) {
-    return <LoginScreen />;
+  if (!sessionUser) {
+    return (
+      <LoginScreen
+        onAuthSuccess={(user) => {
+          setSessionUser(user);
+          setActiveTab('home');
+        }}
+      />
+    );
   }
 
   if (!profile) {
@@ -230,7 +221,7 @@ function AppShell() {
           </button>
           <button
             type="button"
-            onClick={() => signOut(auth)}
+            onClick={() => void handleSignOut()}
             className="w-full px-3.5 py-2 rounded-xl text-xs font-semibold text-slate-500 hover:bg-red-50 hover:text-red-600 flex items-center justify-center gap-2 cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -449,7 +440,7 @@ function AppShell() {
           updateUserProfileName(profile.uid, name, phone)
         }
         onOpenDatabase={() => setActiveTab('database')}
-        onSignOut={() => signOut(auth)}
+        onSignOut={handleSignOut}
       />
 
       {infoModal && (

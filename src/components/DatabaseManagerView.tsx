@@ -205,7 +205,7 @@ export function DatabaseManagerView({
             disabled={saving}
             className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
           >
-            স্যাম্পল অর্ডার যোগ
+            মার্কেট অর্ডার লোড
           </button>
           <button
             type="button"

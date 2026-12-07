@@ -1,21 +1,3 @@
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  getDocs,
-  increment,
-  limit,
-  onSnapshot,
-  query,
-  serverTimestamp,
-  updateDoc,
-  where,
-  writeBatch,
-  type Unsubscribe,
-} from 'firebase/firestore';
-import type { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import type {
   AmountRange,
   NotificationItem,
@@ -26,6 +8,13 @@ import type {
   WalletAccount,
   WalletProvider,
 } from '../types';
+
+export interface AuthSessionUser {
+  uid: string;
+  phone: string;
+  displayName: string;
+  role: 'user' | 'admin';
+}
 
 export function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 10);
@@ -41,209 +30,255 @@ export function deriveAmountRange(amount: number): AmountRange {
   return '20k-50k';
 }
 
-function deriveNumericId(uid: string): string {
+function deriveNumericId(seed: string): string {
   let hash = 0;
-  for (let i = 0; i < uid.length; i++) {
-    hash = (hash * 31 + uid.charCodeAt(i)) % 900000;
+  for (let i = 0; i < seed.length; i++) {
+    hash = (hash * 31 + seed.charCodeAt(i)) % 900000;
   }
   return String(100000 + Math.abs(hash));
 }
 
-function deriveInitials(displayName: string): string {
-  const cleaned = displayName.trim();
-  if (!cleaned) return '6F';
-  const parts = cleaned.split(/\s+/);
-  if (parts.length >= 2) {
-    return (parts[0][0] + parts[1][0]).toUpperCase().slice(0, 2);
-  }
-  return cleaned.slice(0, 2).toUpperCase();
+function maskPhoneNumber(phone: string): string {
+  const clean = phone.trim();
+  if (clean.length <= 6) return clean;
+  return `${clean.slice(0, 4)}****${clean.slice(-3)}`;
 }
 
-export async function ensureUserProfile(user: User): Promise<void> {
-  const userRef = doc(db, 'users', user.uid);
-  try {
-    const snap = await getDoc(userRef);
-    if (snap.exists()) return;
+// ---------------------------------------------------------
+// ইন-মেমরি সেশন ও ডেটা স্টোর (কোনো ক্লাউড/ফায়ারবেস সংরক্ষণ ছাড়া)
+// ---------------------------------------------------------
+interface RegisteredAccount {
+  uid: string;
+  phone: string;
+  password: string;
+  displayName: string;
+  role: 'user' | 'admin';
+}
 
-    const displayName = (user.displayName || user.email?.split('@')[0] || 'A9pay সদস্য').slice(0, 80);
-    const initials = deriveInitials(displayName);
-    const numericId = deriveNumericId(user.uid);
-    const phoneMasked = '8801****48150';
-    const notifId = makeId('notif');
+const accountsStore = new Map<string, RegisteredAccount>();
+const profilesStore = new Map<string, UserProfile>();
+const walletsStore: WalletAccount[] = [];
+const ordersStore: OrderRecord[] = [];
+const transactionsStore: TransactionRecord[] = [];
+const rewardClaimsStore: RewardClaim[] = [];
+const notificationsStore: NotificationItem[] = [];
 
-    const batch = writeBatch(db);
-    batch.set(userRef, {
-      uid: user.uid,
-      displayName,
-      initials,
-      numericId,
-      phoneMasked,
-      balance: 57,
-      todayBuy: 0,
-      todaySell: 0,
-      rewardPoints: 0,
-      todayEarnings: 0,
-      totalEarnings: 57,
-      luckyChances: 3,
-      role: 'user',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+const listeners = new Set<() => void>();
 
-    batch.set(doc(db, 'users', user.uid, 'private', 'info'), {
-      uid: user.uid,
-      email: (user.email || 'user@a9pay.com').slice(0, 254),
-      phone: '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      ownerId: user.uid,
-      title: 'A9pay.com ওয়ার্কবেঞ্চে স্বাগতম',
-      body: 'Nagad Agent ওয়ালেট লিঙ্ক করে ১,২০০ টাকা পর্যন্ত বোনাস ও ৬টি আর্ন প্ল্যান উপভোগ করুন।',
-      isRead: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `users/${user.uid}`);
+function emitChange() {
+  for (const listener of listeners) {
+    listener();
   }
+}
+
+function subscribeStore(listener: () => void): () => void {
+  listeners.add(listener);
+  listener();
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function initializeUserWorkspace(uid: string, phone: string, displayName: string) {
+  if (profilesStore.has(uid)) return;
+
+  const cleanPhone = phone.trim();
+  const initials = cleanPhone.slice(-2).toUpperCase() || 'A9';
+  const numericId = deriveNumericId(cleanPhone || uid);
+
+  profilesStore.set(uid, {
+    uid,
+    displayName,
+    initials,
+    numericId,
+    phoneMasked: maskPhoneNumber(cleanPhone),
+    balance: 57,
+    todayBuy: 0,
+    todaySell: 0,
+    rewardPoints: 0,
+    todayEarnings: 0,
+    totalEarnings: 57,
+    luckyChances: 3,
+    role: 'admin',
+  });
+
+  notificationsStore.unshift({
+    id: makeId('notif'),
+    ownerId: uid,
+    title: 'A9pay.com ওয়ার্কবেঞ্চে স্বাগতম',
+    body: 'Nagad Agent ওয়ালেট লিঙ্ক করে ১,২০০ টাকা পর্যন্ত বোনাস ও ৬টি আর্ন প্ল্যান উপভোগ করুন।',
+    isRead: false,
+  });
+
+  if (ordersStore.length === 0) {
+    const initialOrders: Array<{
+      provider: WalletProvider;
+      amount: number;
+      rewardAmount: number;
+      rewardPoints: number;
+      isPremium: boolean;
+      walletNumber: string;
+    }> = [
+      { provider: 'Nagad', amount: 1500, rewardAmount: 45, rewardPoints: 25, isPremium: true, walletNumber: '01711-248910' },
+      { provider: 'bKash', amount: 5000, rewardAmount: 140, rewardPoints: 75, isPremium: true, walletNumber: '01822-910432' },
+      { provider: 'UPay', amount: 850, rewardAmount: 25, rewardPoints: 15, isPremium: false, walletNumber: '01933-442119' },
+      { provider: 'Rocket', amount: 12000, rewardAmount: 320, rewardPoints: 160, isPremium: true, walletNumber: '01644-882011' },
+    ];
+    for (const s of initialOrders) {
+      ordersStore.push({
+        id: makeId('ord'),
+        ownerId: uid,
+        claimedBy: '',
+        orderType: 'buy',
+        provider: s.provider,
+        amount: s.amount,
+        amountRange: deriveAmountRange(s.amount),
+        rewardAmount: s.rewardAmount,
+        rewardPoints: s.rewardPoints,
+        isPremium: s.isPremium,
+        walletNumber: s.walletNumber,
+        status: 'available',
+      });
+    }
+  }
+
+  emitChange();
+}
+
+export async function registerWithPhonePassword(
+  phone: string,
+  password: string,
+  confirmPassword: string
+): Promise<AuthSessionUser> {
+  const cleanPhone = phone.trim().replace(/\s+/g, '');
+  if (cleanPhone.length < 6) {
+    throw new Error('সঠিক মোবাইল নম্বর দিন (কমপক্ষে ৬ সংখ্যা)।');
+  }
+  if (password.length < 4) {
+    throw new Error('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
+  }
+  if (password !== confirmPassword) {
+    throw new Error('পাসওয়ার্ড এবং কনফার্ম পাসওয়ার্ড মিলছে না।');
+  }
+
+  const uid = `usr_${cleanPhone.replace(/[^a-zA-Z0-9]/g, '')}`;
+  const displayName = `সদস্য ${cleanPhone.slice(-4)}`;
+
+  const account: RegisteredAccount = {
+    uid,
+    phone: cleanPhone,
+    password,
+    displayName,
+    role: 'admin',
+  };
+  accountsStore.set(cleanPhone, account);
+  initializeUserWorkspace(uid, cleanPhone, displayName);
+
+  return {
+    uid,
+    phone: cleanPhone,
+    displayName,
+    role: 'admin',
+  };
+}
+
+export async function loginWithPhonePassword(
+  phone: string,
+  password: string
+): Promise<AuthSessionUser> {
+  const cleanPhone = phone.trim().replace(/\s+/g, '');
+  if (cleanPhone.length < 6) {
+    throw new Error('সঠিক মোবাইল নম্বর দিন (কমপক্ষে ৬ সংখ্যা)।');
+  }
+  if (password.length < 4) {
+    throw new Error('পাসওয়ার্ড কমপক্ষে ৪ অক্ষরের হতে হবে।');
+  }
+
+  const existing = accountsStore.get(cleanPhone);
+  if (existing && existing.password !== password) {
+    throw new Error('পাসওয়ার্ডটি সঠিক নয়। আবার চেষ্টা করুন।');
+  }
+
+  const uid = existing?.uid || `usr_${cleanPhone.replace(/[^a-zA-Z0-9]/g, '')}`;
+  const displayName = existing?.displayName || `সদস্য ${cleanPhone.slice(-4)}`;
+
+  if (!existing) {
+    accountsStore.set(cleanPhone, {
+      uid,
+      phone: cleanPhone,
+      password,
+      displayName,
+      role: 'admin',
+    });
+  }
+
+  initializeUserWorkspace(uid, cleanPhone, displayName);
+
+  return {
+    uid,
+    phone: cleanPhone,
+    displayName,
+    role: 'admin',
+  };
 }
 
 export function subscribeUserProfile(
   uid: string,
   onData: (profile: UserProfile | null) => void
-): Unsubscribe {
-  const path = `users/${uid}`;
-  return onSnapshot(
-    doc(db, 'users', uid),
-    (snapshot) => {
-      onData(snapshot.exists() ? (snapshot.data() as UserProfile) : null);
-    },
-    (error) => handleFirestoreError(error, OperationType.GET, path)
-  );
+): () => void {
+  return subscribeStore(() => {
+    const p = profilesStore.get(uid);
+    onData(p ? { ...p } : null);
+  });
 }
 
 export function subscribeUserWallets(
   uid: string,
   onData: (wallets: WalletAccount[]) => void
-): Unsubscribe {
-  const path = 'wallets';
-  const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((d) => d.data() as WalletAccount);
-      onData(items);
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
-  );
-}
-
-export function subscribeAvailableOrders(
-  onData: (orders: OrderRecord[]) => void
-): Unsubscribe {
-  const path = 'orders';
-  const q = query(collection(db, path), where('status', '==', 'available'), limit(50));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((d) => d.data() as OrderRecord);
-      onData(items);
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
-  );
+): () => void {
+  return subscribeStore(() => {
+    onData(walletsStore.filter((w) => w.ownerId === uid).map((w) => ({ ...w })));
+  });
 }
 
 export function subscribeUserOrders(
   uid: string,
   onData: (orders: OrderRecord[]) => void
-): Unsubscribe {
-  const path = 'orders';
-  let owned: OrderRecord[] = [];
-  let claimed: OrderRecord[] = [];
-
-  const emit = () => {
-    const merged = new Map<string, OrderRecord>();
-    for (const o of owned) merged.set(o.id, o);
-    for (const o of claimed) merged.set(o.id, o);
-    onData(Array.from(merged.values()));
-  };
-
-  const unsub1 = onSnapshot(
-    query(collection(db, path), where('ownerId', '==', uid), limit(50)),
-    (snapshot) => {
-      owned = snapshot.docs.map((d) => d.data() as OrderRecord);
-      emit();
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
-  );
-
-  const unsub2 = onSnapshot(
-    query(collection(db, path), where('claimedBy', '==', uid), limit(50)),
-    (snapshot) => {
-      claimed = snapshot.docs.map((d) => d.data() as OrderRecord);
-      emit();
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
-  );
-
-  return () => {
-    unsub1();
-    unsub2();
-  };
+): () => void {
+  return subscribeStore(() => {
+    onData(
+      ordersStore
+        .filter((o) => o.ownerId === uid || o.claimedBy === uid)
+        .map((o) => ({ ...o }))
+    );
+  });
 }
 
 export function subscribeTransactions(
   uid: string,
   onData: (txs: TransactionRecord[]) => void
-): Unsubscribe {
-  const path = 'transactions';
-  const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((d) => d.data() as TransactionRecord);
-      onData(items);
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
-  );
+): () => void {
+  return subscribeStore(() => {
+    onData(transactionsStore.filter((t) => t.ownerId === uid).map((t) => ({ ...t })));
+  });
 }
 
 export function subscribeRewardClaims(
   uid: string,
   onData: (claims: RewardClaim[]) => void
-): Unsubscribe {
-  const path = 'rewardClaims';
-  const q = query(collection(db, path), where('ownerId', '==', uid), limit(50));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((d) => d.data() as RewardClaim);
-      onData(items);
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
-  );
+): () => void {
+  return subscribeStore(() => {
+    onData(rewardClaimsStore.filter((c) => c.ownerId === uid).map((c) => ({ ...c })));
+  });
 }
 
 export function subscribeNotifications(
   uid: string,
   onData: (items: NotificationItem[]) => void
-): Unsubscribe {
-  const path = 'notifications';
-  const q = query(collection(db, path), where('ownerId', '==', uid), limit(30));
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const items = snapshot.docs.map((d) => d.data() as NotificationItem);
-      onData(items);
-    },
-    (error) => handleFirestoreError(error, OperationType.LIST, path)
-  );
+): () => void {
+  return subscribeStore(() => {
+    onData(notificationsStore.filter((n) => n.ownerId === uid).map((n) => ({ ...n })));
+  });
 }
 
 export async function addWalletAccount(
@@ -257,48 +292,36 @@ export async function addWalletAccount(
   }
 ): Promise<void> {
   const walletId = makeId('wal');
-  const path = `wallets/${walletId}`;
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'wallets', walletId), {
-      id: walletId,
-      ownerId: uid,
-      provider: input.provider,
-      accountName: input.accountName.trim().slice(0, 80),
-      accountNumber: input.accountNumber.trim().slice(0, 30),
-      supportsBuy: input.supportsBuy,
-      supportsSell: input.supportsSell,
-      status: 'active',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  walletsStore.unshift({
+    id: walletId,
+    ownerId: uid,
+    provider: input.provider,
+    accountName: input.accountName.trim().slice(0, 80),
+    accountNumber: input.accountNumber.trim().slice(0, 30),
+    supportsBuy: input.supportsBuy,
+    supportsSell: input.supportsSell,
+    status: 'active',
+  });
 
-    const notifId = makeId('notif');
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      ownerId: uid,
-      title: `${input.provider} ওয়ালেট যুক্ত হয়েছে`,
-      body: `অ্যাকাউন্ট ${input.accountNumber.trim().slice(0, 30)} এখন ক্রয় ও বিক্রয়ের জন্য সক্রিয়।`,
-      isRead: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  notificationsStore.unshift({
+    id: makeId('notif'),
+    ownerId: uid,
+    title: `${input.provider} ওয়ালেট যুক্ত হয়েছে`,
+    body: `অ্যাকাউন্ট ${input.accountNumber.trim().slice(0, 30)} এখন ক্রয় ও বিক্রয়ের জন্য সক্রিয়।`,
+    isRead: false,
+  });
 
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
+  emitChange();
 }
 
 export async function toggleWalletStatus(wallet: WalletAccount): Promise<void> {
-  const path = `wallets/${wallet.id}`;
-  try {
-    await updateDoc(doc(db, 'wallets', wallet.id), {
-      status: wallet.status === 'active' ? 'paused' : 'active',
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const idx = walletsStore.findIndex((w) => w.id === wallet.id);
+  if (idx !== -1) {
+    walletsStore[idx] = {
+      ...walletsStore[idx],
+      status: walletsStore[idx].status === 'active' ? 'paused' : 'active',
+    };
+    emitChange();
   }
 }
 
@@ -312,27 +335,25 @@ export async function updateWalletAccount(
     status: 'active' | 'paused';
   }
 ): Promise<void> {
-  const path = `wallets/${walletId}`;
-  try {
-    await updateDoc(doc(db, 'wallets', walletId), {
+  const idx = walletsStore.findIndex((w) => w.id === walletId);
+  if (idx !== -1) {
+    walletsStore[idx] = {
+      ...walletsStore[idx],
       accountName: input.accountName.trim().slice(0, 80),
       accountNumber: input.accountNumber.trim().slice(0, 30),
       supportsBuy: input.supportsBuy,
       supportsSell: input.supportsSell,
       status: input.status,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    };
+    emitChange();
   }
 }
 
 export async function deleteWalletAccount(walletId: string): Promise<void> {
-  const path = `wallets/${walletId}`;
-  try {
-    await deleteDoc(doc(db, 'wallets', walletId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+  const idx = walletsStore.findIndex((w) => w.id === walletId);
+  if (idx !== -1) {
+    walletsStore.splice(idx, 1);
+    emitChange();
   }
 }
 
@@ -349,102 +370,63 @@ export async function createOrder(
   }
 ): Promise<void> {
   const orderId = makeId('ord');
-  const path = `orders/${orderId}`;
   const status = input.orderType === 'buy' ? 'available' : 'active';
-  try {
-    await writeBatch(db)
-      .set(doc(db, 'orders', orderId), {
-        id: orderId,
-        ownerId: uid,
-        claimedBy: '',
-        orderType: input.orderType,
-        provider: input.provider,
-        amount: input.amount,
-        amountRange: deriveAmountRange(input.amount),
-        rewardAmount: input.rewardAmount,
-        rewardPoints: input.rewardPoints,
-        isPremium: input.isPremium,
-        walletNumber: input.walletNumber.trim().slice(0, 30),
-        status,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
-      .commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
-  }
-}
-
-export async function claimEarnOrder(uid: string, order: OrderRecord): Promise<void> {
-  const path = `orders/${order.id}`;
-  try {
-    await updateDoc(doc(db, 'orders', order.id), {
-      status: 'active',
-      claimedBy: uid,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
+  ordersStore.unshift({
+    id: orderId,
+    ownerId: uid,
+    claimedBy: '',
+    orderType: input.orderType,
+    provider: input.provider,
+    amount: input.amount,
+    amountRange: deriveAmountRange(input.amount),
+    rewardAmount: input.rewardAmount,
+    rewardPoints: input.rewardPoints,
+    isPremium: input.isPremium,
+    walletNumber: input.walletNumber.trim().slice(0, 30),
+    status,
+  });
+  emitChange();
 }
 
 export async function completeOrder(uid: string, order: OrderRecord): Promise<void> {
-  const path = `orders/${order.id}`;
-  try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'orders', order.id), {
-      status: 'completed',
-      updatedAt: serverTimestamp(),
-    });
-
-    const txId = makeId('tx');
-    const txType =
-      order.orderType === 'buy' ? 'buy' : order.orderType === 'sell' ? 'sell' : 'recharge';
-
-    batch.set(doc(db, 'transactions', txId), {
-      id: txId,
-      ownerId: uid,
-      txType,
-      title: `${order.provider} অর্ডার #${order.id.slice(-5)} সম্পন্ন`,
-      provider: order.provider,
-      amount: order.amount,
-      points: order.rewardPoints,
-      status: 'completed',
-      referenceId: order.id,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    const userUpdate: Record<string, unknown> = {
-      balance: increment(order.rewardAmount),
-      rewardPoints: increment(order.rewardPoints),
-      todayEarnings: increment(order.rewardAmount),
-      totalEarnings: increment(order.rewardAmount),
-      updatedAt: serverTimestamp(),
-    };
-
-    if (order.orderType === 'buy') {
-      userUpdate.todayBuy = increment(order.amount);
-    } else if (order.orderType === 'sell') {
-      userUpdate.todaySell = increment(order.amount);
-    }
-
-    batch.update(doc(db, 'users', uid), userUpdate);
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  const idx = ordersStore.findIndex((o) => o.id === order.id);
+  if (idx !== -1) {
+    ordersStore[idx] = { ...ordersStore[idx], status: 'completed' };
   }
+
+  const txType =
+    order.orderType === 'buy' ? 'buy' : order.orderType === 'sell' ? 'sell' : 'recharge';
+
+  transactionsStore.unshift({
+    id: makeId('tx'),
+    ownerId: uid,
+    txType,
+    title: `${order.provider} অর্ডার #${order.id.slice(-5)} সম্পন্ন`,
+    provider: order.provider,
+    amount: order.amount,
+    points: order.rewardPoints,
+    status: 'completed',
+    referenceId: order.id,
+  });
+
+  const p = profilesStore.get(uid);
+  if (p) {
+    p.balance += order.rewardAmount;
+    p.rewardPoints += order.rewardPoints;
+    p.todayEarnings += order.rewardAmount;
+    p.totalEarnings += order.rewardAmount;
+    if (order.orderType === 'buy') p.todayBuy += order.amount;
+    if (order.orderType === 'sell') p.todaySell += order.amount;
+  }
+
+  emitChange();
 }
 
 export async function cancelOrder(orderId: string): Promise<void> {
-  const path = `orders/${orderId}`;
-  try {
-    await updateDoc(doc(db, 'orders', orderId), {
-      status: 'cancelled',
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const idx = ordersStore.findIndex((o) => o.id === orderId);
+  if (idx !== -1) {
+    ordersStore[idx] = { ...ordersStore[idx], status: 'cancelled' };
+    emitChange();
   }
 }
 
@@ -459,7 +441,6 @@ export async function submitGoPayDeposit(
   }
 ): Promise<void> {
   const txId = makeId('dep');
-  const notifId = makeId('notif');
   const points = Math.max(5, Math.round(input.bdtAmount * 0.01));
   const title =
     input.method === 'Binance Pay' && input.usdAmount
@@ -470,42 +451,33 @@ export async function submitGoPayDeposit(
   const cleanSender = input.senderAccount?.trim();
   const refValue = cleanSender ? `${cleanTrx}|${cleanSender}` : cleanTrx;
 
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'transactions', txId), {
-      id: txId,
-      ownerId: uid,
-      txType: 'deposit',
-      title: title.slice(0, 120),
-      provider: input.method,
-      amount: input.bdtAmount,
-      points,
-      status: 'completed',
-      referenceId: refValue.slice(0, 128),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  transactionsStore.unshift({
+    id: txId,
+    ownerId: uid,
+    txType: 'deposit',
+    title: title.slice(0, 120),
+    provider: input.method,
+    amount: input.bdtAmount,
+    points,
+    status: 'completed',
+    referenceId: refValue.slice(0, 128),
+  });
 
-    batch.update(doc(db, 'users', uid), {
-      balance: increment(input.bdtAmount),
-      rewardPoints: increment(points),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      ownerId: uid,
-      title: `${input.method} ডিপোজিট সফল হয়েছে`,
-      body: `আপনার অ্যাকাউন্টে ৳${input.bdtAmount.toLocaleString()} যোগ করা হয়েছে (TrxID: ${input.trxId.trim()}).`,
-      isRead: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
+  const p = profilesStore.get(uid);
+  if (p) {
+    p.balance += input.bdtAmount;
+    p.rewardPoints += points;
   }
+
+  notificationsStore.unshift({
+    id: makeId('notif'),
+    ownerId: uid,
+    title: `${input.method} ডিপোজিট সফল হয়েছে`,
+    body: `আপনার অ্যাকাউন্টে ৳${input.bdtAmount.toLocaleString()} যোগ করা হয়েছে (TrxID: ${cleanTrx}).`,
+    isRead: false,
+  });
+
+  emitChange();
 }
 
 export const VALID_GIFT_CODES: Record<string, { amount: number; points: number; label: string }> = {
@@ -531,59 +503,46 @@ export async function redeemGiftCode(
   }
 
   const claimId = makeId('gft');
-  const txId = makeId('tx');
-  const notifId = makeId('notif');
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'rewardClaims', claimId), {
-      id: claimId,
-      ownerId: uid,
-      category: 'gift_code',
-      tierKey,
-      title: `${gift.label} (${code})`,
-      rewardAmount: gift.amount,
-      rewardPoints: gift.points,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  rewardClaimsStore.unshift({
+    id: claimId,
+    ownerId: uid,
+    category: 'gift_code',
+    tierKey,
+    title: `${gift.label} (${code})`,
+    rewardAmount: gift.amount,
+    rewardPoints: gift.points,
+  });
 
-    batch.set(doc(db, 'transactions', txId), {
-      id: txId,
-      ownerId: uid,
-      txType: 'bonus',
-      title: `গিফট কোড রিডিম: ${code}`,
-      provider: 'A9pay গিফট',
-      amount: gift.amount,
-      points: gift.points,
-      status: 'completed',
-      referenceId: code,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  transactionsStore.unshift({
+    id: makeId('tx'),
+    ownerId: uid,
+    txType: 'bonus',
+    title: `গিফট কোড রিডিম: ${code}`,
+    provider: 'A9pay গিফট',
+    amount: gift.amount,
+    points: gift.points,
+    status: 'completed',
+    referenceId: code,
+  });
 
-    batch.update(doc(db, 'users', uid), {
-      balance: increment(gift.amount),
-      rewardPoints: increment(gift.points),
-      todayEarnings: increment(gift.amount),
-      totalEarnings: increment(gift.amount),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      ownerId: uid,
-      title: `গিফট কোড সফল (${code})`,
-      body: `আপনার ব্যালেন্সে ৳${gift.amount} এবং ${gift.points} পয়েন্ট যোগ হয়েছে।`,
-      isRead: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-    return gift;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `rewardClaims/${claimId}`);
+  const p = profilesStore.get(uid);
+  if (p) {
+    p.balance += gift.amount;
+    p.rewardPoints += gift.points;
+    p.todayEarnings += gift.amount;
+    p.totalEarnings += gift.amount;
   }
+
+  notificationsStore.unshift({
+    id: makeId('notif'),
+    ownerId: uid,
+    title: `গিফট কোড সফল (${code})`,
+    body: `আপনার ব্যালেন্সে ৳${gift.amount} এবং ${gift.points} পয়েন্ট যোগ হয়েছে।`,
+    isRead: false,
+  });
+
+  emitChange();
+  return gift;
 }
 
 export async function activateEarnPlan(
@@ -597,95 +556,73 @@ export async function activateEarnPlan(
   }
 ): Promise<void> {
   const claimId = makeId('plan');
-  const txId = makeId('tx');
-  const notifId = makeId('notif');
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'rewardClaims', claimId), {
-      id: claimId,
-      ownerId: uid,
-      category: 'earn_plan',
-      tierKey: plan.id.slice(0, 64),
-      title: plan.name.slice(0, 120),
-      rewardAmount: plan.dailyProfit,
-      rewardPoints: plan.points,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  rewardClaimsStore.unshift({
+    id: claimId,
+    ownerId: uid,
+    category: 'earn_plan',
+    tierKey: plan.id.slice(0, 64),
+    title: plan.name.slice(0, 120),
+    rewardAmount: plan.dailyProfit,
+    rewardPoints: plan.points,
+  });
 
-    batch.set(doc(db, 'transactions', txId), {
-      id: txId,
-      ownerId: uid,
-      txType: 'buy',
-      title: `${plan.name} অ্যাক্টিভেশন`,
-      provider: 'A9pay Plan',
-      amount: plan.price,
-      points: plan.points,
-      status: 'completed',
-      referenceId: claimId,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  transactionsStore.unshift({
+    id: makeId('tx'),
+    ownerId: uid,
+    txType: 'buy',
+    title: `${plan.name} অ্যাক্টিভেশন`,
+    provider: 'A9pay Plan',
+    amount: plan.price,
+    points: plan.points,
+    status: 'completed',
+    referenceId: claimId,
+  });
 
-    // Deduct plan price and credit first-day instant bonus
-    batch.update(doc(db, 'users', uid), {
-      balance: increment(plan.dailyProfit - plan.price),
-      todayBuy: increment(plan.price),
-      rewardPoints: increment(plan.points),
-      todayEarnings: increment(plan.dailyProfit),
-      totalEarnings: increment(plan.dailyProfit),
-      updatedAt: serverTimestamp(),
-    });
-
-    batch.set(doc(db, 'notifications', notifId), {
-      id: notifId,
-      ownerId: uid,
-      title: `${plan.name} চালু হয়েছে`,
-      body: `প্রথম দিনের আয় ৳${plan.dailyProfit} ও ${plan.points} পয়েন্ট ব্যালেন্সে যোগ হয়েছে।`,
-      isRead: false,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `rewardClaims/${claimId}`);
+  const p = profilesStore.get(uid);
+  if (p) {
+    p.balance += plan.dailyProfit - plan.price;
+    p.todayBuy += plan.price;
+    p.rewardPoints += plan.points;
+    p.todayEarnings += plan.dailyProfit;
+    p.totalEarnings += plan.dailyProfit;
   }
+
+  notificationsStore.unshift({
+    id: makeId('notif'),
+    ownerId: uid,
+    title: `${plan.name} চালু হয়েছে`,
+    body: `প্রথম দিনের আয় ৳${plan.dailyProfit} ও ${plan.points} পয়েন্ট ব্যালেন্সে যোগ হয়েছে।`,
+    isRead: false,
+  });
+
+  emitChange();
 }
 
 export async function claimEarnPlanProfit(
   uid: string,
   plan: { id: string; name: string; dailyProfit: number; points: number }
 ): Promise<void> {
-  const txId = makeId('tx');
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'transactions', txId), {
-      id: txId,
-      ownerId: uid,
-      txType: 'reward',
-      title: `${plan.name} দৈনিক আয় ক্লেইম`,
-      provider: 'A9pay Plan',
-      amount: plan.dailyProfit,
-      points: Math.round(plan.points / 2),
-      status: 'completed',
-      referenceId: plan.id,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  transactionsStore.unshift({
+    id: makeId('tx'),
+    ownerId: uid,
+    txType: 'reward',
+    title: `${plan.name} দৈনিক আয় ক্লেইম`,
+    provider: 'A9pay Plan',
+    amount: plan.dailyProfit,
+    points: Math.round(plan.points / 2),
+    status: 'completed',
+    referenceId: plan.id,
+  });
 
-    batch.update(doc(db, 'users', uid), {
-      balance: increment(plan.dailyProfit),
-      rewardPoints: increment(Math.round(plan.points / 2)),
-      todayEarnings: increment(plan.dailyProfit),
-      totalEarnings: increment(plan.dailyProfit),
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `transactions/${txId}`);
+  const p = profilesStore.get(uid);
+  if (p) {
+    p.balance += plan.dailyProfit;
+    p.rewardPoints += Math.round(plan.points / 2);
+    p.todayEarnings += plan.dailyProfit;
+    p.totalEarnings += plan.dailyProfit;
   }
+
+  emitChange();
 }
 
 export async function claimRewardTier(
@@ -699,47 +636,37 @@ export async function claimRewardTier(
   }
 ): Promise<void> {
   const claimId = makeId('clm');
-  const txId = makeId('tx');
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'rewardClaims', claimId), {
-      id: claimId,
-      ownerId: uid,
-      category: input.category,
-      tierKey: input.tierKey.slice(0, 64),
-      title: input.title.slice(0, 120),
-      rewardAmount: input.rewardAmount,
-      rewardPoints: input.rewardPoints,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  rewardClaimsStore.unshift({
+    id: claimId,
+    ownerId: uid,
+    category: input.category,
+    tierKey: input.tierKey.slice(0, 64),
+    title: input.title.slice(0, 120),
+    rewardAmount: input.rewardAmount,
+    rewardPoints: input.rewardPoints,
+  });
 
-    batch.set(doc(db, 'transactions', txId), {
-      id: txId,
-      ownerId: uid,
-      txType: 'reward',
-      title: input.title.slice(0, 120),
-      provider: 'A9pay রিওয়ার্ড',
-      amount: input.rewardAmount,
-      points: input.rewardPoints,
-      status: 'completed',
-      referenceId: claimId,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  transactionsStore.unshift({
+    id: makeId('tx'),
+    ownerId: uid,
+    txType: 'reward',
+    title: input.title.slice(0, 120),
+    provider: 'A9pay রিওয়ার্ড',
+    amount: input.rewardAmount,
+    points: input.rewardPoints,
+    status: 'completed',
+    referenceId: claimId,
+  });
 
-    batch.update(doc(db, 'users', uid), {
-      balance: increment(input.rewardAmount),
-      rewardPoints: increment(input.rewardPoints),
-      todayEarnings: increment(input.rewardAmount),
-      totalEarnings: increment(input.rewardAmount),
-      updatedAt: serverTimestamp(),
-    });
-
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `rewardClaims/${claimId}`);
+  const p = profilesStore.get(uid);
+  if (p) {
+    p.balance += input.rewardAmount;
+    p.rewardPoints += input.rewardPoints;
+    p.todayEarnings += input.rewardAmount;
+    p.totalEarnings += input.rewardAmount;
   }
+
+  emitChange();
 }
 
 export async function spinLuckyCard(uid: string): Promise<{ prizeAmount: number; prizePoints: number }> {
@@ -752,65 +679,52 @@ export async function spinLuckyCard(uid: string): Promise<{ prizeAmount: number;
   ];
   const picked = prizes[Math.floor(Math.random() * prizes.length)];
   const claimId = makeId('lucky');
-  const txId = makeId('tx');
-  try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'rewardClaims', claimId), {
-      id: claimId,
-      ownerId: uid,
-      category: 'lucky_card',
-      tierKey: `spin_${Date.now()}`,
-      title: `লাকি কার্ড পুরস্কার (৳${picked.prizeAmount})`,
-      rewardAmount: picked.prizeAmount,
-      rewardPoints: picked.prizePoints,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
 
-    batch.set(doc(db, 'transactions', txId), {
-      id: txId,
-      ownerId: uid,
-      txType: 'reward',
-      title: `লাকি কার্ড বোনাস`,
-      provider: 'Lucky Card',
-      amount: picked.prizeAmount,
-      points: picked.prizePoints,
-      status: 'completed',
-      referenceId: claimId,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  rewardClaimsStore.unshift({
+    id: claimId,
+    ownerId: uid,
+    category: 'lucky_card',
+    tierKey: `spin_${Date.now()}`,
+    title: `লাকি কার্ড পুরস্কার (৳${picked.prizeAmount})`,
+    rewardAmount: picked.prizeAmount,
+    rewardPoints: picked.prizePoints,
+  });
 
-    batch.update(doc(db, 'users', uid), {
-      luckyChances: increment(-1),
-      balance: increment(picked.prizeAmount),
-      rewardPoints: increment(picked.prizePoints),
-      todayEarnings: increment(picked.prizeAmount),
-      totalEarnings: increment(picked.prizeAmount),
-      updatedAt: serverTimestamp(),
-    });
+  transactionsStore.unshift({
+    id: makeId('tx'),
+    ownerId: uid,
+    txType: 'reward',
+    title: `লাকি কার্ড বোনাস`,
+    provider: 'Lucky Card',
+    amount: picked.prizeAmount,
+    points: picked.prizePoints,
+    status: 'completed',
+    referenceId: claimId,
+  });
 
-    await batch.commit();
-    return picked;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `rewardClaims/${claimId}`);
+  const p = profilesStore.get(uid);
+  if (p) {
+    p.luckyChances = Math.max(0, p.luckyChances - 1);
+    p.balance += picked.prizeAmount;
+    p.rewardPoints += picked.prizePoints;
+    p.todayEarnings += picked.prizeAmount;
+    p.totalEarnings += picked.prizeAmount;
   }
+
+  emitChange();
+  return picked;
 }
 
 export async function markNotificationRead(notifId: string): Promise<void> {
-  const path = `notifications/${notifId}`;
-  try {
-    await updateDoc(doc(db, 'notifications', notifId), {
-      isRead: true,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const idx = notificationsStore.findIndex((n) => n.id === notifId);
+  if (idx !== -1) {
+    notificationsStore[idx] = { ...notificationsStore[idx], isRead: true };
+    emitChange();
   }
 }
 
 export async function seedMarketplaceOrders(uid: string): Promise<void> {
-  const samples: Array<{
+  const list: Array<{
     provider: WalletProvider;
     amount: number;
     rewardAmount: number;
@@ -826,31 +740,23 @@ export async function seedMarketplaceOrders(uid: string): Promise<void> {
     { provider: 'bKash Agent', amount: 25000, rewardAmount: 650, rewardPoints: 300, isPremium: true, walletNumber: '01866-771204' },
   ];
 
-  try {
-    const batch = writeBatch(db);
-    for (const s of samples) {
-      const orderId = makeId('ord');
-      batch.set(doc(db, 'orders', orderId), {
-        id: orderId,
-        ownerId: uid,
-        claimedBy: '',
-        orderType: 'buy',
-        provider: s.provider,
-        amount: s.amount,
-        amountRange: deriveAmountRange(s.amount),
-        rewardAmount: s.rewardAmount,
-        rewardPoints: s.rewardPoints,
-        isPremium: s.isPremium,
-        walletNumber: s.walletNumber,
-        status: 'available',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'orders');
+  for (const s of list) {
+    ordersStore.unshift({
+      id: makeId('ord'),
+      ownerId: uid,
+      claimedBy: '',
+      orderType: 'buy',
+      provider: s.provider,
+      amount: s.amount,
+      amountRange: deriveAmountRange(s.amount),
+      rewardAmount: s.rewardAmount,
+      rewardPoints: s.rewardPoints,
+      isPremium: s.isPremium,
+      walletNumber: s.walletNumber,
+      status: 'available',
+    });
   }
+  emitChange();
 }
 
 export async function updateUserProfileName(
@@ -858,72 +764,43 @@ export async function updateUserProfileName(
   displayName: string,
   phoneMasked: string
 ): Promise<void> {
-  const path = `users/${uid}`;
-  try {
-    await updateDoc(doc(db, 'users', uid), {
-      displayName: displayName.trim().slice(0, 80),
-      initials: deriveInitials(displayName),
-      phoneMasked: phoneMasked.trim().slice(0, 24),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+  const p = profilesStore.get(uid);
+  if (p) {
+    const cleanName = displayName.trim().slice(0, 80);
+    p.displayName = cleanName;
+    p.initials = cleanName.slice(0, 2).toUpperCase() || p.initials;
+    p.phoneMasked = phoneMasked.trim().slice(0, 24);
+    emitChange();
   }
 }
 
-// ---------------------------------------------------------
-// Database Management System (Admin / Multi-Table Queries)
-// ---------------------------------------------------------
 export async function fetchAdminAllUsers(): Promise<UserProfile[]> {
-  try {
-    const snap = await getDocs(query(collection(db, 'users'), limit(50)));
-    return snap.docs.map((d) => d.data() as UserProfile);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'users');
-  }
+  return Array.from(profilesStore.values()).map((u) => ({ ...u }));
 }
 
 export async function fetchAdminAllOrders(): Promise<OrderRecord[]> {
-  try {
-    const snap = await getDocs(query(collection(db, 'orders'), limit(100)));
-    return snap.docs.map((d) => d.data() as OrderRecord);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'orders');
-  }
+  return ordersStore.map((o) => ({ ...o }));
 }
 
 export async function fetchAdminAllWallets(): Promise<WalletAccount[]> {
-  try {
-    const snap = await getDocs(query(collection(db, 'wallets'), limit(100)));
-    return snap.docs.map((d) => d.data() as WalletAccount);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'wallets');
-  }
+  return walletsStore.map((w) => ({ ...w }));
 }
 
 export async function fetchAdminAllTransactions(): Promise<TransactionRecord[]> {
-  try {
-    const snap = await getDocs(query(collection(db, 'transactions'), limit(100)));
-    return snap.docs.map((d) => d.data() as TransactionRecord);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'transactions');
-  }
+  return transactionsStore.map((t) => ({ ...t }));
 }
 
 export async function adminUpdateUserStats(
   targetUid: string,
   updates: { balance: number; rewardPoints: number; todayEarnings: number; totalEarnings: number }
 ): Promise<void> {
-  try {
-    await updateDoc(doc(db, 'users', targetUid), {
-      balance: updates.balance,
-      rewardPoints: updates.rewardPoints,
-      todayEarnings: updates.todayEarnings,
-      totalEarnings: updates.totalEarnings,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `users/${targetUid}`);
+  const p = profilesStore.get(targetUid);
+  if (p) {
+    p.balance = updates.balance;
+    p.rewardPoints = updates.rewardPoints;
+    p.todayEarnings = updates.todayEarnings;
+    p.totalEarnings = updates.totalEarnings;
+    emitChange();
   }
 }
 
@@ -931,24 +808,21 @@ export async function adminUpdateOrder(
   orderId: string,
   updates: Partial<Pick<OrderRecord, 'amount' | 'provider' | 'rewardAmount' | 'rewardPoints' | 'isPremium' | 'walletNumber' | 'status'>>
 ): Promise<void> {
-  try {
-    const payload: Record<string, unknown> = {
-      ...updates,
-      updatedAt: serverTimestamp(),
-    };
+  const idx = ordersStore.findIndex((o) => o.id === orderId);
+  if (idx !== -1) {
+    const next = { ...ordersStore[idx], ...updates };
     if (typeof updates.amount === 'number') {
-      payload.amountRange = deriveAmountRange(updates.amount);
+      next.amountRange = deriveAmountRange(updates.amount);
     }
-    await updateDoc(doc(db, 'orders', orderId), payload);
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `orders/${orderId}`);
+    ordersStore[idx] = next;
+    emitChange();
   }
 }
 
 export async function adminDeleteOrder(orderId: string): Promise<void> {
-  try {
-    await deleteDoc(doc(db, 'orders', orderId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, `orders/${orderId}`);
+  const idx = ordersStore.findIndex((o) => o.id === orderId);
+  if (idx !== -1) {
+    ordersStore.splice(idx, 1);
+    emitChange();
   }
 }
